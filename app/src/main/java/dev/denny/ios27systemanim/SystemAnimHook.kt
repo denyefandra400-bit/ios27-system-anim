@@ -15,7 +15,6 @@ import de.robv.android.xposed.XSharedPreferences
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import java.lang.reflect.Method
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
@@ -41,7 +40,7 @@ class SystemAnimHook : IXposedHookLoadPackage {
 
         val prefs = XSharedPreferences(MODULE_PKG, PREFS_NAME)
         prefs.makeWorldReadable()
-        XposedBridge.log("$TAG v3 Aktif di $pkg")
+        XposedBridge.log("$TAG v4 Aktif di $pkg")
 
         hookAnimatorsAndSprings(lpparam.classLoader, prefs)
 
@@ -54,18 +53,24 @@ class SystemAnimHook : IXposedHookLoadPackage {
     }
 
     private fun isEnabled(prefs: XSharedPreferences): Boolean {
-        prefs.reload()
-        return prefs.getBoolean("enabled", true)
+        return try {
+            prefs.reload()
+            prefs.getBoolean("enabled", true)
+        } catch (_: Throwable) { true }
     }
 
     private fun targetDuration(prefs: XSharedPreferences): Long {
-        prefs.reload()
-        return prefs.getInt("duration_ms", 450).toLong().coerceIn(180L, 900L)
+        return try {
+            prefs.reload()
+            prefs.getInt("duration_ms", 450).toLong().coerceIn(180L, 900L)
+        } catch (_: Throwable) { 450L }
     }
 
     private fun bounceValue(prefs: XSharedPreferences): Int {
-        prefs.reload()
-        return prefs.getInt("bounce", 45).coerceIn(0, 100)
+        return try {
+            prefs.reload()
+            prefs.getInt("bounce", 45).coerceIn(0, 100)
+        } catch (_: Throwable) { 45 }
     }
 
     private fun springInterpolator(prefs: XSharedPreferences): Interpolator {
@@ -76,14 +81,16 @@ class SystemAnimHook : IXposedHookLoadPackage {
     }
 
     private fun applySpringToAnimator(anim: Animator, interp: Interpolator, durMs: Long) {
-        if (anim is ValueAnimator) {
-            anim.interpolator = interp
-            if (anim.duration in 60L..1400L) anim.duration = durMs
-        } else if (anim is AnimatorSet) {
-            for (child in anim.childAnimations) {
-                applySpringToAnimator(child, interp, durMs)
+        try {
+            if (anim is ValueAnimator) {
+                anim.interpolator = interp
+                if (anim.duration in 60L..1400L) anim.duration = durMs
+            } else if (anim is AnimatorSet) {
+                for (child in anim.childAnimations) {
+                    applySpringToAnimator(child, interp, durMs)
+                }
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     private fun hookAnimatorsAndSprings(cl: ClassLoader, prefs: XSharedPreferences) {
@@ -124,11 +131,14 @@ class SystemAnimHook : IXposedHookLoadPackage {
                     }
                 }
             })
-        } catch (_: Throwable) {}
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG hookAnim err: ${t.message}")
+        }
 
-        val sfCls = XposedHelpers.findClassIfExists("androidx.dynamicanimation.animation.SpringForce", cl)
-        if (sfCls != null) {
-            try {
+        try {
+            val sfCls = XposedHelpers.findClassIfExists("androidx.dynamicanimation.animation.SpringForce", cl)
+            if (sfCls != null) {
+                XposedBridge.log("$TAG Menemukan SpringForce!")
                 XposedBridge.hookAllMethods(sfCls, "setDampingRatio", object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (inTransition.get() == true && isEnabled(prefs) && param.args.isNotEmpty()) {
@@ -145,8 +155,8 @@ class SystemAnimHook : IXposedHookLoadPackage {
                         }
                     }
                 })
-            } catch (_: Throwable) {}
-        }
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun hookSystemUiTransitions(cl: ClassLoader, prefs: XSharedPreferences) {
@@ -183,28 +193,34 @@ class SystemAnimHook : IXposedHookLoadPackage {
             "com.android.wm.shell.transition.RemoteTransitionHandler",
             "com.android.wm.shell.recents.RecentsTransitionHandler"
         )) {
-            val c = XposedHelpers.findClassIfExists(clsName, cl) ?: continue
-            for (m in listOf("startAnimation", "loadAnimation", "buildSurfaceAnimation", "mergeAnimation")) {
-                try { XposedBridge.hookAllMethods(c, m, wrapFlag) } catch (_: Throwable) {}
-            }
-            if (!clsName.contains("Recents")) {
-                try { XposedBridge.hookAllMethods(c, "startAnimation", cornerHook) } catch (_: Throwable) {}
-            }
+            try {
+                val c = XposedHelpers.findClassIfExists(clsName, cl) ?: continue
+                XposedBridge.log("$TAG Hooked $clsName")
+                for (m in listOf("startAnimation", "loadAnimation", "buildSurfaceAnimation", "mergeAnimation")) {
+                    try { XposedBridge.hookAllMethods(c, m, wrapFlag) } catch (_: Throwable) {}
+                }
+                if (!clsName.contains("Recents")) {
+                    try { XposedBridge.hookAllMethods(c, "startAnimation", cornerHook) } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {}
         }
 
-        val taCls = XposedHelpers.findClassIfExists("com.android.internal.policy.TransitionAnimation", cl)
-        if (taCls != null) {
-            val animHook = object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!isEnabled(prefs)) return
-                    val anim = param.result as? Animation ?: return
-                    applySpringToAnimation(anim, springInterpolator(prefs), targetDuration(prefs))
+        try {
+            val taCls = XposedHelpers.findClassIfExists("com.android.internal.policy.TransitionAnimation", cl)
+            if (taCls != null) {
+                XposedBridge.log("$TAG Hooked TransitionAnimation")
+                val animHook = object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!isEnabled(prefs)) return
+                        val anim = param.result as? Animation ?: return
+                        applySpringToAnimation(anim, springInterpolator(prefs), targetDuration(prefs))
+                    }
+                }
+                for (m in listOf("loadDefaultAnimationAttr", "loadAnimationRes", "loadAppTransitionAnimation")) {
+                    try { XposedBridge.hookAllMethods(taCls, m, animHook) } catch (_: Throwable) {}
                 }
             }
-            for (m in listOf("loadDefaultAnimationAttr", "loadAnimationRes", "loadAppTransitionAnimation")) {
-                try { XposedBridge.hookAllMethods(taCls, m, animHook) } catch (_: Throwable) {}
-            }
-        }
+        } catch (_: Throwable) {}
     }
 
     private fun hookLauncherDynamic(cl: ClassLoader, prefs: XSharedPreferences) {
@@ -212,7 +228,6 @@ class SystemAnimHook : IXposedHookLoadPackage {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!isEnabled(prefs)) return
                 inTransition.set(true)
-                // Terapkan kurva pegas ke argumen Animator/AnimatorSet bila ada
                 for (arg in param.args) {
                     if (arg is Animator) applySpringToAnimator(arg, springInterpolator(prefs), targetDuration(prefs))
                 }
@@ -233,17 +248,21 @@ class SystemAnimHook : IXposedHookLoadPackage {
             "com.android.quickstep.AbsSwipeUpHandler",
             "com.android.quickstep.LauncherSwipeHandlerV2",
             "com.android.launcher3.anim.PendingAnimation",
-            "com.android.launcher3.anim.SpringAnimationBuilder"
+            "com.android.launcher3.anim.SpringAnimationBuilder",
+            "com.android.launcher3.touch.ItemClickHandler"
         )
         for (clsName in targets) {
-            val c = XposedHelpers.findClassIfExists(clsName, cl) ?: continue
-            hookMatchingMethodsHierarchy(c, wrapFlag)
+            try {
+                val c = XposedHelpers.findClassIfExists(clsName, cl) ?: continue
+                hookMatchingMethodsHierarchy(c, wrapFlag)
+            } catch (t: Throwable) {
+                XposedBridge.log("$TAG Skip $clsName: ${t.message}")
+            }
         }
 
-        // Hook RectFSpringAnim.start untuk inspeksi & memperlambat/membuat kenyal animasi pulang ke ikon
-        val rectSpring = XposedHelpers.findClassIfExists("com.android.quickstep.util.RectFSpringAnim", cl)
-        if (rectSpring != null) {
-            try {
+        try {
+            val rectSpring = XposedHelpers.findClassIfExists("com.android.quickstep.util.RectFSpringAnim", cl)
+            if (rectSpring != null) {
                 XposedBridge.hookAllMethods(rectSpring, "start", object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val obj = param.thisObject ?: return
@@ -255,53 +274,63 @@ class SystemAnimHook : IXposedHookLoadPackage {
                         tuneSpringFields(obj, targetDamp, targetStiff)
                     }
                 })
-            } catch (_: Throwable) {}
-        }
+            }
+        } catch (_: Throwable) {}
 
-        // Walk seluruh hierarki QuickstepLauncher -> BaseQuickstepLauncher -> Launcher!
-        val launcherCls = XposedHelpers.findClassIfExists("com.android.launcher3.uioverrides.QuickstepLauncher", cl)
-            ?: XposedHelpers.findClassIfExists("com.android.launcher3.Launcher", cl)
+        // Hook Activity.onCreate & onResume untuk menangkap QuickstepLauncher yang sedang berjalan
+        try {
+            XposedBridge.hookAllMethods(Activity::class.java, "onCreate", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val act = param.thisObject as? Activity ?: return
+                    if (!act.javaClass.name.contains("launcher", ignoreCase = true)) return
+                    XposedBridge.log("$TAG Launcher onCreate: ${act.javaClass.name}")
+                    inspectAndHookLauncherInstance(act, wrapFlag, prefs)
+                }
+            })
 
-        if (launcherCls != null) {
-            hookMethodInHierarchy(launcherCls, "startActivitySafely", object : XC_MethodHook() {
+            XposedBridge.hookAllMethods(Activity::class.java, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val act = param.thisObject as? Activity ?: return
+                    if (!act.javaClass.name.contains("launcher", ignoreCase = true)) return
+                    inspectAndHookLauncherInstance(act, wrapFlag, prefs)
+                    if (!isEnabled(prefs)) return
+                    animateWorkspaceDepth(act, 1.0f, 1.0f, targetDuration(prefs), prefs)
+                }
+            })
+        } catch (_: Throwable) {}
+    }
+
+    private fun inspectAndHookLauncherInstance(act: Activity, wrapFlag: XC_MethodHook, prefs: XSharedPreferences) {
+        val lCls = act.javaClass
+        if (hookedSignatures.add("INSPECT#${lCls.name}")) {
+            hookMethodInHierarchy(lCls, "startActivitySafely", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (!isEnabled(prefs)) return
-                    val act = param.thisObject as? Activity ?: return
+                    val curAct = param.thisObject as? Activity ?: return
                     inTransition.set(true)
-                    animateWorkspaceDepth(act, 0.91f, 0.85f, (targetDuration(prefs) * 0.65f).toLong(), prefs)
+                    animateWorkspaceDepth(curAct, 0.91f, 0.85f, (targetDuration(prefs) * 0.65f).toLong(), prefs)
                 }
                 override fun afterHookedMethod(param: MethodHookParam) {
                     inTransition.set(false)
                 }
             })
 
-            hookMethodInHierarchy(launcherCls, "onResume", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!isEnabled(prefs)) return
-                    val act = param.thisObject as? Activity ?: return
-                    animateWorkspaceDepth(act, 1.0f, 1.0f, targetDuration(prefs), prefs)
-                }
-            })
-
-            hookMethodInHierarchy(launcherCls, "onCreate", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val act = param.thisObject ?: return
-                    var c: Class<*>? = act.javaClass
-                    while (c != null && c != Activity::class.java) {
-                        for (f in c.declaredFields) {
-                            if (f.name.contains("transition", true) || f.type.name.contains("TransitionManager", true)) {
-                                try {
-                                    f.isAccessible = true
-                                    val tm = f.get(act) ?: continue
-                                    XposedBridge.log("$TAG Menemukan TransitionMgr: ${f.name} -> ${tm.javaClass.name}")
-                                    hookMatchingMethodsHierarchy(tm.javaClass, wrapFlag)
-                                } catch (_: Throwable) {}
-                            }
+            var c: Class<*>? = lCls
+            while (c != null && c != Activity::class.java) {
+                try {
+                    for (f in c.declaredFields) {
+                        if (f.name.contains("transition", true) || f.type.name.contains("Transition", true)) {
+                            try {
+                                f.isAccessible = true
+                                val tm = f.get(act) ?: continue
+                                XposedBridge.log("$TAG TransitionMgr: ${f.name} -> ${tm.javaClass.name}")
+                                hookMatchingMethodsHierarchy(tm.javaClass, wrapFlag)
+                            } catch (_: Throwable) {}
                         }
-                        c = c.superclass
                     }
-                }
-            })
+                } catch (_: Throwable) {}
+                c = c.superclass
+            }
         }
     }
 
@@ -323,16 +352,18 @@ class SystemAnimHook : IXposedHookLoadPackage {
     private fun tuneSpringFields(obj: Any, damp: Float, stiff: Float) {
         var c: Class<*>? = obj.javaClass
         while (c != null && c != Any::class.java) {
-            for (f in c.declaredFields) {
-                try {
-                    f.isAccessible = true
-                    val v = f.get(obj) ?: continue
-                    if (v.javaClass.name.contains("Spring", true)) {
-                        try { XposedHelpers.callMethod(v, "setDampingRatio", damp) } catch (_: Throwable) {}
-                        try { XposedHelpers.callMethod(v, "setStiffness", stiff) } catch (_: Throwable) {}
-                    }
-                } catch (_: Throwable) {}
-            }
+            try {
+                for (f in c.declaredFields) {
+                    try {
+                        f.isAccessible = true
+                        val v = f.get(obj) ?: continue
+                        if (v.javaClass.name.contains("Spring", true)) {
+                            try { XposedHelpers.callMethod(v, "setDampingRatio", damp) } catch (_: Throwable) {}
+                            try { XposedHelpers.callMethod(v, "setStiffness", stiff) } catch (_: Throwable) {}
+                        }
+                    } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {}
             c = c.superclass
         }
     }
@@ -340,46 +371,53 @@ class SystemAnimHook : IXposedHookLoadPackage {
     private fun dumpOnce(obj: Any) {
         val name = obj.javaClass.name
         if (!dumpedClasses.add(name)) return
-        val fields = obj.javaClass.declaredFields.joinToString(", ") { "${it.name}:${it.type.simpleName}" }
-        XposedBridge.log("$TAG Fields $name: $fields")
+        try {
+            val fields = obj.javaClass.declaredFields.joinToString(", ") { "${it.name}:${it.type.simpleName}" }
+            XposedBridge.log("$TAG Fields $name: $fields")
+        } catch (_: Throwable) {}
     }
 
     private fun hookMethodInHierarchy(startCls: Class<*>, methodName: String, hook: XC_MethodHook) {
         var c: Class<*>? = startCls
         while (c != null && c != Any::class.java) {
             var found = false
-            for (m in c.declaredMethods) {
-                if (m.name == methodName) {
-                    val sig = "${c.name}#${m.name}(${m.parameterTypes.joinToString { it.name }})"
-                    if (hookedSignatures.add(sig)) {
-                        try {
-                            XposedBridge.hookMethod(m, hook)
-                            XposedBridge.log("$TAG Hooked $sig")
-                        } catch (_: Throwable) {}
+            try {
+                for (m in c.declaredMethods) {
+                    if (m.name == methodName) {
+                        val sig = "${c.name}#${m.name}(${m.parameterTypes.joinToString { it.name }})"
+                        if (hookedSignatures.add(sig)) {
+                            try {
+                                XposedBridge.hookMethod(m, hook)
+                                XposedBridge.log("$TAG Hooked $sig")
+                            } catch (_: Throwable) {}
+                        }
+                        found = true
                     }
-                    found = true
                 }
-            }
+            } catch (_: Throwable) {}
             if (found) break
             c = c.superclass
         }
     }
 
     private fun hookMatchingMethodsHierarchy(startCls: Class<*>, hook: XC_MethodHook) {
+        XposedBridge.log("$TAG Hooked Launcher class: ${startCls.name}")
         var c: Class<*>? = startCls
         while (c != null && c != Any::class.java && c != Object::class.java) {
-            for (m: Method in c.declaredMethods) {
-                val n = m.name.lowercase()
-                if (n.contains("anim") || n.contains("launch") || n.contains("compose") ||
-                    n.contains("start") || n.contains("window") || n.contains("option") ||
-                    n.contains("home") || n.contains("spring") || n.contains("build")
-                ) {
-                    val sig = "${c.name}#${m.name}(${m.parameterTypes.joinToString { it.name }})"
-                    if (hookedSignatures.add(sig)) {
-                        try { XposedBridge.hookMethod(m, hook) } catch (_: Throwable) {}
+            try {
+                for (m in c.declaredMethods) {
+                    val n = m.name.lowercase()
+                    if (n.contains("anim") || n.contains("launch") || n.contains("compose") ||
+                        n.contains("start") || n.contains("window") || n.contains("option") ||
+                        n.contains("home") || n.contains("spring") || n.contains("build") || n.contains("click")
+                    ) {
+                        val sig = "${c.name}#${m.name}(${m.parameterTypes.joinToString { it.name }})"
+                        if (hookedSignatures.add(sig)) {
+                            try { XposedBridge.hookMethod(m, hook) } catch (_: Throwable) {}
+                        }
                     }
                 }
-            }
+            } catch (_: Throwable) {}
             c = c.superclass
         }
     }
